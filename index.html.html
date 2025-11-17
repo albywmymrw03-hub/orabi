@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>نظام حضور بسيط - صفحة واحدة</title>
+
+  <style>
+    body{font-family: Tahoma, Arial; padding:18px; background:#f7f7f9}
+    .card{background:#fff;border-radius:10px;padding:18px;box-shadow:0 6px 18px rgba(0,0,0,0.06)}
+    h1{font-size:20px;margin:0 0 12px}
+    input[type=file]{display:block;margin-bottom:12px}
+    table{width:100%;border-collapse:collapse;margin-top:12px}
+    th,td{padding:8px;border:1px solid #e6e6e6;text-align:center}
+    th{background:#fafafa;font-weight:bold}
+    .controls{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+    button{padding:8px 12px;border-radius:8px;border:0;background:#0b5ed7;color:#fff;cursor:pointer}
+    button.secondary{background:#6c757d}
+    .stats{margin-top:12px}
+    .small{font-size:13px;color:#666}
+    #tableWrap{max-height:400px;overflow:auto;margin-top:12px;position:relative}
+    #mainTable thead th{position:sticky; top:0; background:#fafafa; z-index:10; box-shadow: 0 2px 5px rgba(0,0,0,0.05);}
+    #mainTable td:first-child,#mainTable th:first-child{position: sticky; left: 0; background: #fff; z-index: 9; box-shadow: 2px 0 5px rgba(0,0,0,0.05);}
+    #mainTable thead th:first-child { z-index: 11; }
+    #reportDiv{margin-top:12px; background:#eef3ff; padding:15px; border-radius:10px;}
+    #backBtn{margin-top:12px; padding:6px 12px; border-radius:8px; background:#6c757d; color:#fff; border:0; cursor:pointer;}
+    #totalPresent{margin-top:10px; font-weight:bold; text-align:right;}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>نظام حضور بسيط (صفحة واحدة)</h1>
+    <p class="small">ارفع ملف Excel وسيظهر كشف الحضور ويمكنك البحث ووضع علامة الحضور.</p>
+
+    <input id="file" type="file" accept=".xlsx,.xls" />
+
+    <div class="search">
+      <input id="filterInput" placeholder="ابحث باسم أو رقم عضوية ..." style="width:100%;padding:8px;border-radius:6px;border:1px solid #ddd;margin-bottom:8px" />
+      <input id="committeeInput" placeholder="ابحث برقم اللجنة ..." style="width:100%;padding:8px;border-radius:6px;border:1px solid:#ddd" />
+    </div>
+
+    <div class="controls">
+      <button id="markAll">وضع علامة للجميع</button>
+      <button id="clearAll" class="secondary">مسح العلامات</button>
+      <button id="count" class="secondary">احسب الحضور</button>
+      <button id="export" class="secondary">تصدير Excel</button>
+      <button id="reset" class="secondary">تفريغ الجدول</button>
+      <button id="report" class="secondary">عرض تقرير اللجان</button>
+      <button id="changeFile" class="secondary">تغيير الملف</button>
+    </div>
+
+    <div class="stats">
+      <label>عدد الحضور:</label>
+      <input type="text" id="autoCount" value="0" readonly style="width:60px;text-align:center;margin-left:8px;"/>
+    </div>
+
+    <div id="tableWrap"></div>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+  <script>
+    const fileInput = document.getElementById('file');
+    const tableWrap = document.getElementById('tableWrap');
+    const stats = document.getElementById('autoCount');
+    const filterInput = document.getElementById('filterInput');
+    const committeeInput = document.getElementById('committeeInput');
+    let rows = [], columns = [];
+
+    function escapeHtml(s){ return s.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;'); }
+
+    function getFilteredRows() {
+      const q = filterInput.value.trim().toLowerCase();
+      const committee = committeeInput.value.trim();
+      return rows.filter(r => {
+        let matchGeneral = true, matchCommittee = true;
+        if(q) matchGeneral = columns.some(c => String(r[c]??'').toLowerCase().includes(q));
+        if(committee){ const cCol = columns.find(c=>c.includes('لجنة')); matchCommittee = cCol ? String(r[cCol]??'').includes(committee) : true; }
+        return matchGeneral && matchCommittee;
+      });
+    }
+
+    function renderTable(displayRows=rows){
+      if(displayRows.length===0){ tableWrap.innerHTML='<p class="small">لا توجد بيانات للعرض.</p>'; return; }
+      let html='<table id="mainTable"><thead><tr><th>حضور</th>' + columns.map(c=>'<'+'th>'+escapeHtml(c)+'</th>').join('')+'</tr></thead><tbody>';
+      displayRows.forEach((r,i)=>{ html+='<tr data-index="'+i+'"><td style="text-align:center"><input class="chk" data-i="'+i+'" type="checkbox" '+(r.__present?'checked':'')+'></td>'+columns.map(c=>'<td>'+escapeHtml(String(r[c]??''))+'</td>').join('')+'</tr>'; });
+      html+='</tbody></table>'; tableWrap.innerHTML=html;
+      document.querySelectorAll('.chk').forEach(cb=>cb.addEventListener('change',()=>{ const d=getFilteredRows()[cb.dataset.i]; if(d) d.__present=cb.checked; updateStats(); }));
+    }
+
+    function updateStats(){ stats.value = rows.filter(r=>r.__present).length; }
+
+    async function loadExcelData(data){
+      const wb = XLSX.read(data);
+      const sheet = wb.Sheets[wb.SheetNames[0]];
+      const json = XLSX.utils.sheet_to_json(sheet, {defval:''});
+      if(json.length===0){ tableWrap.innerHTML='<p class="small">الملف فارغ.</p>'; return; }
+      columns = Object.keys(json[0]).filter(c=>json.some(r=>String(r[c]).trim()!==''));
+      rows=json.map(r=>{ const o={__present:false}; columns.forEach(c=>o[c]=r[c]); return o; });
+      renderTable(rows);
+      updateStats();
+    }
+
+    // رفع الملف وحفظه في localStorage
+    fileInput.addEventListener('change', async e=>{
+      const f = e.target.files[0];
+      if(!f) return;
+      const data = await f.arrayBuffer();
+      const b64 = btoa(String.fromCharCode(...new Uint8Array(data)));
+      localStorage.setItem('savedExcelFile', b64);
+      loadExcelData(data);
+    });
+
+    // فتح الصفحة: قراءة الملف تلقائياً إذا موجود
+    window.addEventListener('load', async ()=>{
+      const savedFile = localStorage.getItem('savedExcelFile');
+      if(savedFile){
+        const data = Uint8Array.from(atob(savedFile), c=>c.charCodeAt(0)).buffer;
+        loadExcelData(data);
+      }
+    });
+
+    // تغيير الملف
+    document.getElementById('changeFile').addEventListener('click', ()=>{
+      if(confirm('سيتم تغيير الملف الحالي، هل أنت متأكد؟')){
+        localStorage.removeItem('savedExcelFile');
+        fileInput.value = '';
+        rows=[]; columns=[]; tableWrap.innerHTML=''; stats.value='0';
+        fileInput.click();
+      }
+    });
+
+    // وظائف الحضور
+    document.getElementById('markAll').addEventListener('click',()=>{ getFilteredRows().forEach(r=>r.__present=true); renderTable(getFilteredRows()); updateStats(); });
+    document.getElementById('clearAll').addEventListener('click',()=>{ const pass=prompt('أدخل الرقم السري لمسح العلامات'); if(pass!=='123'){ alert('الرقم السري غير صحيح'); return; } getFilteredRows().forEach(r=>r.__present=false); renderTable(getFilteredRows()); updateStats(); alert('تم المسح'); });
+    document.getElementById('count').addEventListener('click',updateStats);
+    document.getElementById('reset').addEventListener('click',()=>{ const pass=prompt('أدخل الرقم السري لتفريغ الجدول'); if(pass==='123'){ rows=[]; columns=[]; tableWrap.innerHTML=''; stats.value='0'; fileInput.value=''; localStorage.removeItem('savedExcelFile'); alert('تم التفريغ'); } else alert('الرقم السري غير صحيح'); });
+    tableWrap.addEventListener('click',ev=>{ const tr=ev.target.closest('tr'); if(!tr) return; const chk=tr.querySelector('.chk'); if(!chk) return; if(ev.target.tagName.toLowerCase()==='input') return; chk.checked=!chk.checked; chk.dispatchEvent(new Event('change')); });
+
+    // تصدير Excel
+    document.getElementById('export').addEventListener('click',()=>{ 
+      if(rows.length===0){ alert('لا توجد بيانات'); return; } 
+      const exportData=rows.map(r=>{ const o={'حضور':r.__present?'نعم':'لا'}; columns.forEach(c=>o[c]=r[c]); return o; }); 
+      const ws=XLSX.utils.json_to_sheet(exportData); 
+      const wb=XLSX.utils.book_new(); 
+      XLSX.utils.book_append_sheet(wb,ws,'الحضور'); 
+      XLSX.writeFile(wb,'attendance.xlsx'); 
+    });
+
+    // تقرير اللجان مع ألوان حسب نسبة الحضور
+    document.getElementById('report').addEventListener('click',()=>{
+      if(rows.length===0){ alert('لا توجد بيانات'); return; }
+      const comCol = columns.find(c=>c.includes('لجنة')); if(!comCol){ alert('لا يوجد عمود لجنة'); return; }
+      const report = {}; let totalPresent = 0;
+      rows.forEach(r=>{
+        const c = r[comCol]??'غير محدد';
+        if(!report[c]) report[c]={total:0,present:0};
+        report[c].total++;
+        if(r.__present){ report[c].present++; totalPresent++; }
+      });
+
+      const html = `<h3>تقرير حضور اللجان</h3>
+      <table style="width:100%;border-collapse:collapse;text-align:center;">
+        <thead>
+          <tr style="background:#0b5ed7;color:white;"><th>اللجنة</th><th>الحاضرين</th><th>الإجمالي</th><th>النسبة</th></tr>
+        </thead>
+        <tbody>
+          ${Object.keys(report).map(c=>{
+            const r = report[c];
+            const pct = r.present/r.total*100;
+            let bgColor = pct < 50 ? '#f8d7da' : pct < 80 ? '#fff3cd' : '#d4edda';
+            return `<tr style='background:${bgColor};'><td>${c}</td><td>${r.present}</td><td>${r.total}</td><td>${pct.toFixed(1)}%</td></tr>`;
+          }).join('')}
+        </tbody>
+      </table>
+      <div id="totalPresent">إجمالي الحضور: ${totalPresent}</div>
+      <button id="backBtn">رجوع للجدول</button>`;
+
+      tableWrap.innerHTML = html;
+      document.getElementById('backBtn').addEventListener('click',()=>{ renderTable(rows); });
+    });
+
+    filterInput.addEventListener('input',()=>renderTable(getFilteredRows()));
+    committeeInput.addEventListener('input',()=>renderTable(getFilteredRows()));
+  </script>
+</body>
+</html>
